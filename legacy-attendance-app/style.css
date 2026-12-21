@@ -1,9 +1,3 @@
-.container {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    height: 100vh;
-  }
 .my-btn {
     display: inline-block;
     background-color: #4CAF50; /* Green background color */

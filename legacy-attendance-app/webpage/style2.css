@@ -28,16 +28,6 @@ body {
     z-index: 2;
 }
 
-.te-header h3 {
-    font-size: 2.5rem;
-    color: #212121;
-}
-
-.te-header p {
-    font-size: 0.8rem;
-    color: #555;
-}
-
 .te-body {
     margin: 20px 0;
 }
@@ -68,17 +58,6 @@ body {
 }
 
 .te-body p input[type="submit"]:hover {
-    background-color: #2773a5;
-}
-
-.te-body p input[type="button"] {
-    background-color: #8d34db;
-    border: none;
-    color: white;
-    cursor: pointer;
-}
-
-.te-body p input[type="button"]:hover {
     background-color: #2773a5;
 }
 
