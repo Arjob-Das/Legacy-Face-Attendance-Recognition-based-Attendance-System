@@ -61,12 +61,15 @@ def main() -> None:
             print(f"Warning: No face detected in '{img_path.name}'; skipping.")
             continue
 
-        # Resize to 216x216 for GUI overlay and upload to Firebase Storage
+        # Resize thumbnail in memory to 216x216 before uploading so the source image is preserved
         img_resized = cv2.resize(img, (216, 216))
-        cv2.imwrite(str(img_path), img_resized)
+        ok, buffer = cv2.imencode(".jpg", img_resized)
+        if not ok:
+            print(f"Warning: Failed to encode thumbnail for '{img_path.name}'; skipping.")
+            continue
 
         blob = bucket.blob(f"Images/{student_id}.jpg")
-        blob.upload_from_filename(str(img_path))
+        blob.upload_from_string(buffer.tobytes(), content_type="image/jpeg")
 
         encode_list.append(encodings[0])
         student_ids.append(student_id)

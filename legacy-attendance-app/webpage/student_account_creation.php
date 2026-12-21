@@ -27,7 +27,7 @@
                     </p>
                     <p>
                         <label for="studid">ID:</label>
-                        <input type="number" id="studid" name="studid" required>
+                        <input type="text" id="studid" name="studid" pattern="[A-Za-z0-9_-]+" required>
                     </p>
                     <p>
                         <label for="cyr">Current Year:</label>

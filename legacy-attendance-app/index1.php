@@ -15,7 +15,7 @@
         <label for="fullname">Full Name:</label>
         <input type="text" id="fullname" name="fullname" required>
         <label for="studid">ID:</label>
-        <input type="number" id="studid" name="studid" required>
+        <input type="text" id="studid" name="studid" pattern="[A-Za-z0-9_-]+" required>
         <label for="styr">Starting Year:</label>
         <input type="date" id="styr" name="stry" required>
         <label for="major">Major:</label>

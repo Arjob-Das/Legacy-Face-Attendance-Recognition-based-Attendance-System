@@ -13,7 +13,7 @@
     <form method="post" action="<?php echo htmlspecialchars($_SERVER['PHP_SELF'], ENT_QUOTES, 'UTF-8'); ?>">
         <h1>Student Information Viewer</h1>
         <label for="studid">Enter Student ID:</label>
-        <input type="number" id="studid" name="studid" required>
+        <input type="text" id="studid" name="studid" pattern="[A-Za-z0-9_-]+" required>
         <input type="submit" name="sub" value="SUBMIT">
     </form>
 
