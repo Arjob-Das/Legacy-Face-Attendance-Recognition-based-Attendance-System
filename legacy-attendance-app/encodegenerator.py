@@ -1,66 +1,78 @@
 """
-Face Encoding Generator.
+Face Encoding Generator (Desktop mode).
 
-Reads student images from the Images/ directory, generates face encodings,
-uploads images to Firebase Storage, and saves encodings to EncodeFile.p.
+Reads student images from legacy-attendance-app/Images/, generates 128-d face
+encodings, uploads resized 216x216 thumbnails to Firebase Storage, and saves
+encodings safely as JSON in EncodeFile.json.
 """
 
-import os
-import pickle
+import sys
+from pathlib import Path
 
 import cv2
 import face_recognition
-from firebase_admin import storage
 
-from firebase_config import initialize_firebase
+from firebase_config import (
+    IMAGE_EXTENSIONS,
+    initialize_firebase,
+    save_encodings,
+    validate_entity_id,
+)
 
-# ── Firebase ────────────────────────────────────────────────────────
-initialize_firebase(include_storage=True)
-
-# ── Import student images ──────────────────────────────────────────
-FOLDER_PATH = 'Images'
-pathList = os.listdir(FOLDER_PATH)
-print(pathList)
-
-imgList = []
-studentIds = []
-
-for path in pathList:
-    imgList.append(cv2.imread(os.path.join(FOLDER_PATH, path)))
-    studentIds.append(os.path.splitext(path)[0])
-
-    # Upload image to Firebase Storage
-    fileName = f'{FOLDER_PATH}/{path}'
-    bucket = storage.bucket()
-    blob = bucket.blob(fileName)
-    blob.upload_from_filename(fileName)
-
-print(studentIds)
+SCRIPT_DIR = Path(__file__).resolve().parent
+IMAGES_DIR = SCRIPT_DIR / "Images"
+ENCODE_FILE = SCRIPT_DIR / "EncodeFile.json"
 
 
-# ── Encoding ────────────────────────────────────────────────────────
-def find_encodings(images_list):
-    """Generate face encodings for a list of images.
+def main() -> None:
+    IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    image_paths = sorted(
+        p for p in IMAGES_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+    )
 
-    Args:
-        images_list: List of BGR images (numpy arrays).
+    if not image_paths:
+        print(f"No student images found in '{IMAGES_DIR}'. Add <student_id>.jpg files first.")
+        sys.exit(1)
 
-    Returns:
-        List of 128-dimensional face encoding vectors.
-    """
+    _, bucket = initialize_firebase(include_storage=True, is_teacher=False)
+
     encode_list = []
-    for img in images_list:
+    student_ids = []
+
+    print("Encoding Started ...")
+    for img_path in image_paths:
+        try:
+            student_id = validate_entity_id(img_path.stem, label="Student ID")
+        except ValueError as exc:
+            print(f"Skipping '{img_path.name}': {exc}")
+            continue
+
+        img = cv2.imread(str(img_path))
+        if img is None:
+            print(f"Skipping unreadable image '{img_path.name}'.")
+            continue
+
+        # Compute face encoding from original resolution for better accuracy
         img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        encode = face_recognition.face_encodings(img_rgb)[0]
-        encode_list.append(encode)
-    return encode_list
+        encodings = face_recognition.face_encodings(img_rgb)
+        if not encodings:
+            print(f"Warning: No face detected in '{img_path.name}'; skipping.")
+            continue
+
+        # Resize thumbnail to 216x216 to match GUI overlay slot before uploading
+        img_resized = cv2.resize(img, (216, 216))
+        cv2.imwrite(str(img_path), img_resized)
+
+        blob = bucket.blob(f"Images/{student_id}.jpg")
+        blob.upload_from_filename(str(img_path))
+
+        encode_list.append(encodings[0])
+        student_ids.append(student_id)
+
+    save_encodings(ENCODE_FILE, encode_list, student_ids)
+    print(f"Encoding Complete: saved {len(student_ids)} encoding(s) to '{ENCODE_FILE.name}'.")
 
 
-print("Encoding Started ...")
-encodeListKnown = find_encodings(imgList)
-encodeListKnownWithIds = [encodeListKnown, studentIds]
-print("Encoding Complete")
-
-with open("EncodeFile.p", 'wb') as f:
-    pickle.dump(encodeListKnownWithIds, f)
-print("File Saved")
+if __name__ == "__main__":
+    main()

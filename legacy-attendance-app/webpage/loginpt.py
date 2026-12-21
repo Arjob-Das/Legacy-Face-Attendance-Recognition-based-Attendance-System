@@ -1,14 +1,13 @@
 """
 Face Recognition Login (Students) — Web integration.
 
-Checks webcam feed for a recognized student, prints their details, and exits.
-Aborts if no recognized face is found after 25 attempts.
+Checks webcam feed for a recognized student, prints their JSON profile to
+stdout, and exits. Aborts with a JSON error if no recognized face is found.
 """
 
 import json
-import os
-import pickle
 import sys
+from pathlib import Path
 
 import cv2
 import cvzone
@@ -16,130 +15,196 @@ import face_recognition
 import numpy as np
 
 # Add parent directory to path to load centralized firebase_config
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from firebase_config import initialize_firebase
+SCRIPT_DIR = Path(__file__).resolve().parent
+PARENT_DIR = str(SCRIPT_DIR.parent)
+if PARENT_DIR not in sys.path:
+    sys.path.insert(0, PARENT_DIR)
 
-# ── Firebase ────────────────────────────────────────────────────────
-db_ref, bucket = initialize_firebase(include_storage=True, is_teacher=False)
+from firebase_config import (
+    IMAGE_EXTENSIONS,
+    RESOURCES_DIR,
+    initialize_firebase,
+    load_encodings,
+)
 
-# ── Video capture ───────────────────────────────────────────────────
-cap = cv2.VideoCapture(0)
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+ENCODE_FILE = SCRIPT_DIR / "EncodeFile.json"
+WINDOW_NAME = "Face Attendance"
+MAX_UNRECOGNIZED_FRAMES = 25
+MAX_EMPTY_FRAMES = 75
 
-imgBackground = cv2.imread('Resources/background.png')
 
-# ── Mode images ─────────────────────────────────────────────────────
-FOLDER_MODE_PATH = 'Resources/Modes'
-modePathList = os.listdir(FOLDER_MODE_PATH)
-imgModeList = [cv2.imread(os.path.join(FOLDER_MODE_PATH, path)) for path in modePathList]
+def load_ui_assets():
+    """Load background canvas and sorted mode overlay images."""
+    bg_path = RESOURCES_DIR / "background.png"
+    background = cv2.imread(str(bg_path))
+    if background is None:
+        raise FileNotFoundError(f"Missing background asset: {bg_path}")
 
-# ── Encoding file ───────────────────────────────────────────────────
-with open('EncodeFile.p', 'rb') as f:
-    encodeListKnownWithIds = pickle.load(f)
-encodeListKnown, studentIds = encodeListKnownWithIds
+    modes_dir = RESOURCES_DIR / "Modes"
+    mode_paths = sorted(
+        p for p in modes_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+    )
+    mode_images = [cv2.imread(str(p)) for p in mode_paths]
+    if len(mode_images) < 4 or any(img is None for img in mode_images):
+        raise FileNotFoundError(f"Expected 4 valid mode images in: {modes_dir}")
 
-# ── State variables ─────────────────────────────────────────────────
-modeType = 0
-counter = 0
-student_uuid = -1
-imgStudent = []
-no_face_counter = 0
+    return background, mode_images
 
-# ── Main loop ───────────────────────────────────────────────────────
-while True:
-    success, img = cap.read()
-    if not success:
-        break
 
-    img = cv2.flip(img, 1)
-    imgS = cv2.resize(img, (0, 0), None, 0.25, 0.25)
-    imgS = cv2.cvtColor(imgS, cv2.COLOR_BGR2RGB)
+def fetch_student_image(bucket, student_id: str):
+    """Download and decode a student's thumbnail image from Firebase Storage."""
+    blob = bucket.get_blob(f"Images/{student_id}.jpg")
+    if blob is None:
+        return None
+    array = np.frombuffer(blob.download_as_bytes(), np.uint8)
+    img = cv2.imdecode(array, cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    return cv2.resize(img, (216, 216))
 
-    faceCurFrame = face_recognition.face_locations(imgS)
-    encodeCurFrame = face_recognition.face_encodings(imgS, faceCurFrame)
 
-    imgBackground[162:162 + 480, 55:55 + 640] = img
-    imgBackground[44:44 + 633, 808:808 + 414] = imgModeList[modeType]
+def main() -> None:
+    try:
+        encode_list_known, student_ids = load_encodings(ENCODE_FILE)
+        if not encode_list_known:
+            print(json.dumps({"error": "No face encodings available"}))
+            sys.exit(1)
 
-    if faceCurFrame:
-        for encodeFace, faceLoc in zip(encodeCurFrame, faceCurFrame):
-            matches = face_recognition.compare_faces(encodeListKnown, encodeFace)
-            faceDis = face_recognition.face_distance(encodeListKnown, encodeFace)
+        img_bg_base, img_mode_list = load_ui_assets()
+        db_ref, bucket = initialize_firebase(include_storage=True, is_teacher=False)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}))
+        sys.exit(1)
 
-            matchIndex = np.argmin(faceDis)
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        print(json.dumps({"error": "Unable to access webcam"}))
+        sys.exit(1)
 
-            if matches[matchIndex]:
-                y1, x2, y2, x1 = faceLoc
-                y1, x2, y2, x1 = y1 * 4, x2 * 4, y2 * 4, x1 * 4
-                bbox = 55 + x1, 162 + y1, x2 - x1, y2 - y1
-                imgBackground = cvzone.cornerRect(imgBackground, bbox, rt=0)
-                student_uuid = studentIds[matchIndex]
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
-                if counter == 0:
-                    cvzone.putTextRect(imgBackground, "Loading", (275, 400))
-                    cv2.imshow("Face Attendance", imgBackground)
-                    cv2.waitKey(1)
-                    counter = 1
-                    modeType = 1
+    mode_type = 0
+    counter = 0
+    student_uuid = None
+    student_info = None
+    img_student = None
+    unrecognized_frames = 0
+    empty_frames = 0
+    verified = False
 
-        if counter == 0:
-            no_face_counter += 1
-            if no_face_counter == 25:
-                print(json.dumps({"error": "Login Not Verified"}))
+    try:
+        while True:
+            success, img = cap.read()
+            if not success:
                 break
 
-        elif 0 < counter < 5:
-            # Fetch student data from Firebase
-            studentInfo = db_ref(f'Students/{student_uuid}').get()
+            img = cv2.flip(img, 1)
+            if img.shape[1] != 640 or img.shape[0] != 480:
+                img = cv2.resize(img, (640, 480))
 
-            # Fetch image from Storage
-            blob = bucket.get_blob(f'Images/{student_uuid}.jpg')
-            array = np.frombuffer(blob.download_as_string(), np.uint8)
-            imgStudent = cv2.imdecode(array, cv2.IMREAD_COLOR)
+            img_small = cv2.resize(img, (0, 0), None, 0.25, 0.25)
+            img_small = cv2.cvtColor(img_small, cv2.COLOR_BGR2RGB)
 
-            modeType = 1
-            imgBackground[44:44 + 633, 808:808 + 414] = imgModeList[modeType]
+            face_cur_frame = face_recognition.face_locations(img_small)
+            encode_cur_frame = face_recognition.face_encodings(img_small, face_cur_frame)
 
-            cv2.putText(imgBackground, str(studentInfo.get('major')),
-                        (1006, 550), cv2.FONT_HERSHEY_COMPLEX, 0.5,
-                        (255, 255, 255), 1)
-            cv2.putText(imgBackground, str(student_uuid),
-                        (1006, 493), cv2.FONT_HERSHEY_COMPLEX, 0.5,
-                        (255, 255, 255), 1)
+            img_background = img_bg_base.copy()
+            img_background[162:162 + 480, 55:55 + 640] = img
+            img_background[44:44 + 633, 808:808 + 414] = img_mode_list[mode_type]
 
-            (w, _), _ = cv2.getTextSize(
-                studentInfo.get('name', ''), cv2.FONT_HERSHEY_COMPLEX, 1, 1
-            )
-            offset = (414 - w) // 2
-            cv2.putText(imgBackground, str(studentInfo.get('name')),
-                        (808 + offset, 445), cv2.FONT_HERSHEY_COMPLEX, 1,
-                        (50, 50, 50), 1)
+            if face_cur_frame:
+                empty_frames = 0
+                for encode_face, face_loc in zip(encode_cur_frame, face_cur_frame):
+                    matches = face_recognition.compare_faces(encode_list_known, encode_face)
+                    face_dis = face_recognition.face_distance(encode_list_known, encode_face)
+                    match_index = int(np.argmin(face_dis))
 
-            imgBackground[175:175 + 216, 909:909 + 216] = imgStudent
-            counter += 1
+                    if matches[match_index]:
+                        y1, x2, y2, x1 = (coord * 4 for coord in face_loc)
+                        bbox = (55 + x1, 162 + y1, x2 - x1, y2 - y1)
+                        img_background = cvzone.cornerRect(img_background, bbox, rt=0)
+                        student_uuid = student_ids[match_index]
 
-            if counter == 4:
-                print(
-                    json.dumps({
-                        "id": student_uuid,
-                        "name": studentInfo.get('name'),
-                        "total_attendance": studentInfo.get('total_attendance'),
-                        "standing": studentInfo.get('standing'),
-                        "major": studentInfo.get('major'),
-                        "year": studentInfo.get('year'),
-                        "starting_year": studentInfo.get('starting_year'),
-                        "last_attendance_time": studentInfo.get('last_attendance_time')
-                    })
-                )
+                        if counter == 0:
+                            cvzone.putTextRect(img_background, "Loading", (275, 400))
+                            cv2.imshow(WINDOW_NAME, img_background)
+                            cv2.waitKey(1)
+                            counter = 1
+                            mode_type = 1
+                        break
 
-    if counter == 5:
-        break
+                if counter == 0:
+                    unrecognized_frames += 1
+                    if unrecognized_frames >= MAX_UNRECOGNIZED_FRAMES:
+                        break
+                elif 0 < counter < 5:
+                    if counter == 1:
+                        student_info = db_ref(f"Students/{student_uuid}").get()
+                        if not isinstance(student_info, dict):
+                            break
+                        img_student = fetch_student_image(bucket, student_uuid)
 
-    cv2.imshow("Face Attendance", imgBackground)
-    cv2.waitKey(33)
-    if cv2.getWindowProperty('Face Attendance', 0) == -1:
-        break
+                    mode_type = 1
+                    img_background[44:44 + 633, 808:808 + 414] = img_mode_list[mode_type]
 
-cap.release()
-cv2.destroyAllWindows()
+                    cv2.putText(
+                        img_background, str(student_info.get("major", "")),
+                        (1006, 550), cv2.FONT_HERSHEY_COMPLEX, 0.5, (255, 255, 255), 1,
+                    )
+                    cv2.putText(
+                        img_background, str(student_uuid),
+                        (1006, 493), cv2.FONT_HERSHEY_COMPLEX, 0.5, (255, 255, 255), 1,
+                    )
+
+                    name_text = str(student_info.get("name", ""))
+                    (w, _), _ = cv2.getTextSize(name_text, cv2.FONT_HERSHEY_COMPLEX, 1, 1)
+                    offset = (414 - w) // 2
+                    cv2.putText(
+                        img_background, name_text,
+                        (808 + offset, 445), cv2.FONT_HERSHEY_COMPLEX, 1, (50, 50, 50), 1,
+                    )
+
+                    if img_student is not None:
+                        img_background[175:175 + 216, 909:909 + 216] = img_student
+
+                    counter += 1
+                    if counter == 4:
+                        print(
+                            json.dumps({
+                                "id": student_uuid,
+                                "name": student_info.get("name"),
+                                "total_attendance": student_info.get("total_attendance"),
+                                "standing": student_info.get("standing"),
+                                "major": student_info.get("major"),
+                                "year": student_info.get("year"),
+                                "starting_year": student_info.get("starting_year"),
+                                "last_attendance_time": student_info.get("last_attendance_time"),
+                            })
+                        )
+                        verified = True
+            else:
+                empty_frames += 1
+                if empty_frames >= MAX_EMPTY_FRAMES:
+                    break
+
+            if counter >= 5:
+                break
+
+            cv2.imshow(WINDOW_NAME, img_background)
+            key = cv2.waitKey(33) & 0xFF
+            if key in (ord("q"), 27):
+                break
+            if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+    if not verified:
+        print(json.dumps({"error": "Login Not Verified"}))
+
+
+if __name__ == "__main__":
+    main()

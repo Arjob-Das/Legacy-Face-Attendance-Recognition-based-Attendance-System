@@ -1,263 +1,172 @@
 # Legacy Face Recognition Attendance System
 
-A legacy face-recognition-based attendance system built with OpenCV, `face_recognition`, and Firebase. This system features a PHP web frontend coupled with a Python desktop backend for real-time face detection, user registration, and database management.
+A legacy face-recognition attendance system built with OpenCV, `face_recognition` (`dlib`), PHP, and Firebase (Realtime Database + Cloud Storage). It pairs a desktop webcam GUI with a local PHP portal that invokes Python scripts via CLI/JSON IPC for registration, login, and attendance tracking.
 
-> ℹ️ **Status:** This is the legacy/archived desktop-focused repository. For the modernized, production-ready, and containerized web application, see the [FaceAttend Rewrite](https://github.com/Arjob-Das/Face-recognition-web-app-login-attendance-).
-
----
-
-## 📋 Table of Contents
-
-1. [Detailed Explanation](#-detailed-explanation)
-2. [Architecture](#-architecture)
-3. [Features](#-features)
-4. [Project Structure](#-project-structure)
-5. [Prerequisites](#-prerequisites)
-6. [Setup of OS](#-setup-of-os)
-   - [Windows Setup](#windows-setup)
-   - [Linux (Ubuntu/Debian) Setup](#linux-ubuntudebian-setup)
-7. [Building and Initializing the App](#-building-and-initializing-the-app)
-8. [Using the App](#-using-the-app)
-   - [Desktop Camera Loop](#desktop-camera-loop)
-   - [Webpage Portal Mode](#webpage-portal-mode)
-9. [License](#-license)
+> **Status:** This is the archived/legacy desktop-and-PHP implementation. For the modernized web application rewrite, see [FaceAttend](https://github.com/Arjob-Das/Face-recognition-web-app-login-attendance-).
 
 ---
 
-## 📖 Detailed Explanation
+## Architecture
 
-This repository provides a hybrid system connecting a PHP-based web administration portal with Python-based real-time image processing and face recognition. 
-
-### How It Works:
-1. **Web Registration:** Students and teachers register via PHP pages. Image uploads are processed locally, and user metadata is pushed to Firebase Realtime Database.
-2. **Face Encoding:** The local images are processed by a Python backend that extracts 128-dimensional vector facial embeddings using the `dlib` ResNet-34 face recognition model, saving the serialized encodings file.
-3. **Face Verification / Attendance:** 
-   - **Desktop Mode:** Runs a loop scanning frames from the system webcam, matching face vectors against the encoded database in real-time. Attendance checks are recorded in Firebase with timestamp limits.
-   - **Web Mode:** PHP pages trigger lightweight, single-execution Python scripts (`loginpt.py`, `logintch.py`, `studentview.py`) via shell execution. These Python scripts capture a frameset from the webcam, run face recognition, and return results to PHP as structured JSON payloads for web-view rendering.
-
----
-
-## 🏗️ Architecture
-
-The system coordinates between the frontend PHP layer, local system hardware (webcam), python processing modules, and Firebase cloud services.
+The system runs locally on a host with an attached webcam and coordinates between PHP web forms, Python OpenCV/`face_recognition` scripts, and two Firebase projects (Students and Teachers):
 
 ```mermaid
 graph TD
-    subgraph Frontend [PHP Web Portal]
-        A[index2.php / student_login.php] -->|shell_exec| B(Python IPC Wrapper)
-        C[student_account_creation.php] -->|Upload Image & Metadata| D[(Local Filesystem)]
+    subgraph Frontend ["PHP Web Portal (legacy-attendance-app/)"]
+        A["account.html / student_login.php / teacher_login.php"] -->|shell_exec| B["Python Backend Scripts"]
+        C["student_account_creation.php / teacher_account_creation.php"] -->|Upload Portrait & Form Data| D["Local Images/ & ImagesT/"]
     end
 
-    subgraph Backend [Python Image Processing]
-        B -->|Invokes| E[loginpt.py / studentview.py]
-        E -->|Read Encodings| F[EncodeFile.p]
-        E -->|Webcam Capture| G[OpenCV Frame Reader]
-        E -->|dlib Face Match| H[Face Recognition Engine]
-        E -->|Serialize Output| I[JSON Console stdout]
-        I -->|Return JSON| A
+    subgraph Backend ["Python OpenCV & dlib Engine"]
+        B -->|Load JSON Encodings| E["EncodeFile.json / EncodeFileT.json"]
+        B -->|Webcam Capture| F["OpenCV VideoCapture + Resources/ UI"]
+        B -->|128-d Face Match| G["face_recognition (dlib)"]
+        B -->|stdout JSON / Count| A
     end
 
-    subgraph Database [Firebase Cloud Integration]
-        E -->|Update Logs| J[(Firebase Realtime Database)]
-        C -->|Pushes Info| J
-        K[image_uploader.py] -->|Store Images| L[(Firebase Cloud Storage Bucket)]
+    subgraph Cloud ["Firebase Projects (Student & Teacher)"]
+        B -->|Read & Update Attendance| H["Firebase Realtime Database"]
+        C -->|adddata.py / adddatateacher.py| H
+        D -->|image_uploader.py / image_uploader_T.py| I["Firebase Cloud Storage"]
     end
+```
+
+### Key Characteristics
+- **Dual-Role Support:** Separate Firebase projects and face encoding stores for Students (`EncodeFile.json`) and Teachers (`EncodeFileT.json`).
+- **Safe JSON Serialization:** Face encodings are stored in JSON (`EncodeFile.json` / `EncodeFileT.json`) instead of `pickle`.
+- **Environment-Based Configuration:** Firebase database URLs, storage buckets, service account paths, and attendance cooldowns are loaded from environment variables (`.env` supported via `python-dotenv`).
+- **Attendance Cooldowns:** Prevents duplicate entries within configurable cooldown windows (defaults: `30s` desktop `test.py`, `300s` student web `stud_face.py`, `30s` teacher web `teach_face.py`).
+- **Local-Host Caveat:** Because PHP invokes OpenCV GUI scripts via `shell_exec`, the PHP server and webcam must reside on the same desktop host session.
+
+---
+
+## Project Structure
+
+```text
+.
+├── .env.example                          # Environment variable template (Firebase URLs, buckets, cooldowns)
+├── .gitattributes
+├── .gitignore
+├── LICENSE
+├── README.md
+└── legacy-attendance-app/
+    ├── firebase_config.py                # Env-driven Firebase initialization, ID validation, JSON encoding I/O
+    ├── requirements.txt                  # Python dependencies
+    ├── serviceAccountKey.json.template   # Template for Student Firebase service account key
+    ├── serviceAccountKey2.json.template  # Template for Teacher Firebase service account key
+    ├── add_data_db.py                    # Interactive CLI to insert Student records into Firebase
+    ├── encodegenerator.py                # Encodes legacy-attendance-app/Images/ -> EncodeFile.json & uploads to Storage
+    ├── test.py                           # Desktop continuous webcam attendance GUI loop
+    ├── loginpt.py                        # Single-match student verification script (returns JSON)
+    ├── attendance.php                    # Root PHP trigger for test.py
+    ├── index1.php                        # Legacy static HTML registration form prototype (no backend handler)
+    ├── index2.php                        # Root PHP student verification page invoking loginpt.py
+    ├── style.css / style1.css            # Stylesheets for root PHP pages
+    ├── Resources/                        # Shared OpenCV GUI canvas & status panel overlays
+    │   ├── background.png
+    │   └── Modes/ (1.png .. 4.png)
+    └── webpage/                          # Extended PHP student & teacher portal
+        ├── account.html                  # Portal landing page
+        ├── student_account_creation.php  # Student registration & image upload form
+        ├── teacher_account_creation.php  # Teacher registration & image upload form
+        ├── student_login.php             # Student face-recognition login page
+        ├── teacher_login.php             # Teacher face-recognition login page
+        ├── student_viewer.php            # Student profile lookup by ID (linked from teacher login)
+        ├── attendance.php                # Student attendance trigger (stud_face.py)
+        ├── attendanceT.php               # Teacher attendance trigger (teach_face.py)
+        ├── adddata.py                    # CLI writer for Student records (called by PHP)
+        ├── adddatateacher.py             # CLI writer for Teacher records (called by PHP)
+        ├── image_uploader.py             # Encodes webpage/Images/ -> EncodeFile.json & uploads thumbnails
+        ├── image_uploader_T.py           # Encodes webpage/ImagesT/ -> EncodeFileT.json & uploads thumbnails
+        ├── loginpt.py                    # Student face login script (JSON stdout)
+        ├── logintch.py                   # Teacher face login script (JSON stdout)
+        ├── studentview.py                # Student DB lookup script (JSON stdout)
+        ├── stud_face.py                  # Student attendance GUI script (prints updated count)
+        ├── teach_face.py                 # Teacher attendance GUI script (prints updated count)
+        ├── style.css .. style4.css       # Portal stylesheets
+        └── bgp1 (Custom).jpg / texture.jpeg / texture1.jpg
 ```
 
 ---
 
-## 🌟 Features
+## Prerequisites
 
-- **Real-Time Recognition:** Desktop-based webcam feed recognition with face bounding boxes and status overlays.
-- **Bi-Role Capabilities:** Separate support for Student and Teacher registration, login, and attendance tracking.
-- **Smart Cooldown:** Integrated attendance check timeout (30 seconds for desktop / 5 minutes for webpage) to prevent duplicate log entries.
-- **Centralized Firebase Integration:** Centralized configuration that supports dynamically routing connections to separate Student and Teacher databases.
-- **Webpage Portal:** PHP-based user forms for student/teacher registration, login, and info viewing, invoking the Python scripts under the hood.
-
----
-
-## 📂 Project Structure
-
-```
-legacy-attendance-app/
-├── firebase_config.py          # Centralized Firebase initialization (multi-app support)
-├── test.py                     # Main student attendance camera loop
-├── loginpt.py                  # Student face-identification script
-├── encodegenerator.py          # Script to generate student face encodings
-├── add_data_db.py              # CLI tool to add student profiles to Firebase
-├── serviceAccountKey.json.template   # Template for student Firebase service account
-├── serviceAccountKey2.json.template  # Template for teacher Firebase service account
-├── requirements.txt            # Python dependencies
-├── attendance.php              # PHP script triggering student attendance loop
-├── index1.php                  # PHP student registration portal
-├── index2.php                  # PHP student verification display
-├── style.css / style1.css      # Front-end stylesheets
-├── Resources/                  # Desktop GUI assets (background, modes)
-│   ├── background.png
-│   └── Modes/
-├── Images/                     # Local student face image directories
-└── webpage/                    # Extended PHP web application portal
-    ├── student_account_creation.php  # Student portal registration
-    ├── teacher_account_creation.php  # Teacher portal registration
-    ├── student_login.php             # Student face-recognition login form
-    ├── teacher_login.php             # Teacher face-recognition login form
-    ├── studentview.py                # Python backend to view student profile
-    ├── adddata.py                    # Python backend to save student to database
-    ├── adddatateacher.py             # Python backend to save teacher to database
-    ├── image_uploader.py             # Python backend to upload/encode student images
-    ├── image_uploader_T.py           # Python backend to upload/encode teacher images
-    ├── loginpt.py                    # Python backend for student face login
-    ├── logintch.py                   # Python backend for teacher face login
-    ├── stud_face.py                  # Python backend for student attendance
-    └── teach_face.py                 # Python backend for teacher attendance
-```
+- **Hardware:** Local webcam attached to the machine running Python/OpenCV.
+- **Python:** Python 3.9–3.12 with `pip` and `venv`.
+  - Building `dlib` requires a C++ toolchain and CMake:
+    - **Windows:** Visual Studio Build Tools (*Desktop development with C++*) + `cmake`.
+    - **Linux (Ubuntu/Debian):** `build-essential cmake pkg-config libx11-dev libatlas-base-dev libgtk-3-dev libboost-python-dev python3-dev`.
+  - On Python 3.12+, `face-recognition`'s dependency `face_recognition_models` relies on `pkg_resources`; install `setuptools<81` if needed.
+- **PHP Web Server (for Portal Mode):** PHP 7.4+ via Apache/XAMPP or `php -S` running in a desktop session that can open OpenCV GUI windows.
+- **Firebase:** Two Firebase projects (Students and Teachers) with Realtime Database and Cloud Storage enabled.
 
 ---
 
-## 🛠️ Prerequisites
+## Setup & Configuration
 
-- **Hardware:** Connected webcam for face capture
-- **Firebase:** Two separate Firebase projects (one for Students, one for Teachers) with Realtime Database and Cloud Storage enabled.
-- **Python:** 3.8+ (with `pip` and environment setup)
-- **Web Server:** A web server running PHP (e.g., Apache, Nginx, or local packages like XAMPP)
-
----
-
-## 💻 Setup of OS
-
-Follow the appropriate instructions depending on your operating system.
-
-### Windows Setup
-
-1. **Install Python:**
-   - Download Python 3.8+ installer from python.org.
-   - **Important:** Ensure the "Add Python to PATH" checkbox is ticked during installation.
-
-2. **Install C++ Compiler (Required for `dlib`):**
-   - Install **Visual Studio Build Tools** (e.g., 2019 or 2022).
-   - In the Visual Studio Installer, select the **Desktop development with C++** workload. This is required to compile `dlib` and `face-recognition` libraries.
-
-3. **Install CMake:**
-   - Install CMake via `pip install cmake` or download it from the official website.
-
-4. **Install PHP Web Server:**
-   - Download and install **XAMPP** (includes Apache and PHP).
-   - Move or clone this project repository into `C:\xampp\htdocs\`.
-   - Ensure the Apache service is started from the XAMPP Control Panel.
-
----
-
-### Linux (Ubuntu/Debian) Setup
-
-1. **Update Package Repositories:**
+1. **Create a Python virtual environment and install dependencies:**
    ```bash
-   sudo apt update
-   ```
+   cd legacy-attendance-app
+   python -m venv venv
+   # Windows:
+   venv\Scripts\activate
+   # Linux/macOS:
+   # source venv/bin/activate
 
-2. **Install System Dependencies (For OpenCV, CMake, and C++ Libraries):**
-   ```bash
-   sudo apt install -y build-essential cmake pkg-config \
-   libx11-dev libatlas-base-dev libgtk-3-dev libboost-python-dev \
-   python3-pip python3-dev python3-venv
-   ```
-
-3. **Install Web Server and PHP:**
-   ```bash
-   sudo apt install -y apache2 php libapache2-mod-php
-   ```
-   - Ensure Apache is running:
-     ```bash
-     sudo systemctl enable apache2
-     sudo systemctl start apache2
-     ```
-
-4. **Deploy Application to Web Server Root:**
-   - Move or clone this repository into `/var/www/html/`:
-     ```bash
-     sudo git clone https://github.com/Arjob-Das/Legacy-Face-Attendance-Recognition-based-Attendance-System.git /var/www/html/legacy-attendance-app
-     ```
-   - Grant proper permissions so PHP scripts can save images and run subprocesses:
-     ```bash
-     sudo chown -R www-data:www-data /var/www/html/legacy-attendance-app
-     sudo chmod -R 755 /var/www/html/legacy-attendance-app
-     ```
-
----
-
-## 🛠️ Building and Initializing the App
-
-1. **Setup Python Virtual Environment:**
-   Navigate to the project root inside `legacy-attendance-app` and create a virtual environment:
-   - **Windows:**
-     ```bash
-     python -m venv venv
-     venv\Scripts\activate
-     ```
-   - **Linux:**
-     ```bash
-     python3 -m venv venv
-     source venv/bin/activate
-     ```
-
-2. **Install Python Libraries:**
-   ```bash
    pip install -r requirements.txt
    ```
 
-3. **Configure Firebase Projects:**
-   - Set up two Firebase projects: one for Students and one for Teachers.
-   - Enable **Realtime Database** and **Cloud Storage** for both.
-   - Download the Service Account private key JSON files from the Firebase Console (under Project Settings -> Service Accounts).
-   - Copy `serviceAccountKey.json.template` to `serviceAccountKey.json` and paste your Student Firebase credentials.
-   - Copy `serviceAccountKey2.json.template` to `serviceAccountKey2.json` and paste your Teacher Firebase credentials.
-   - Edit `firebase_config.py` and populate the configuration constants:
-     ```python
-     STUDENT_DATABASE_URL = "https://your-student-db-default-rtdb.firebaseio.com/"
-     STUDENT_STORAGE_BUCKET = "your-student-db.appspot.com"
-     TEACHER_DATABASE_URL = "https://your-teacher-db-default-rtdb.firebaseio.com/"
-     TEACHER_STORAGE_BUCKET = "your-teacher-db.appspot.com"
+2. **Add Firebase service account credentials:**
+   - Copy `legacy-attendance-app/serviceAccountKey.json.template` to `legacy-attendance-app/serviceAccountKey.json` and paste your Student Firebase service account JSON.
+   - Copy `legacy-attendance-app/serviceAccountKey2.json.template` to `legacy-attendance-app/serviceAccountKey2.json` and paste your Teacher Firebase service account JSON.
+   - Both key files are git-ignored.
+
+3. **Configure environment variables:**
+   - Copy `.env.example` (at the repository root) to `.env` (either at repo root or inside `legacy-attendance-app/`):
+     ```env
+     STUDENT_FIREBASE_DATABASE_URL=https://your-student-project-default-rtdb.firebaseio.com/
+     STUDENT_FIREBASE_STORAGE_BUCKET=your-student-project.appspot.com
+     STUDENT_FIREBASE_SERVICE_ACCOUNT=serviceAccountKey.json
+
+     TEACHER_FIREBASE_DATABASE_URL=https://your-teacher-project-default-rtdb.firebaseio.com/
+     TEACHER_FIREBASE_STORAGE_BUCKET=your-teacher-project.appspot.com
+     TEACHER_FIREBASE_SERVICE_ACCOUNT=serviceAccountKey2.json
      ```
+   - Optional: Set `PYTHON_BIN` in your web server environment if PHP should invoke a specific virtualenv Python executable (defaults to `python` on Windows and `python3` elsewhere).
 
 ---
 
-## 🚀 Using the App
+## Running the Application
 
-### Desktop Camera Loop
-
-1. **Load Initial Student Records:**
-   Insert student dummy data to your Firebase database using:
+### 1. Desktop Mode (`legacy-attendance-app/`)
+1. Add student metadata to Firebase:
    ```bash
    python add_data_db.py
    ```
-2. **Collect Student Face Images:**
-   Add student face images to the `Images/` folder, naming each file exactly with the student's ID (e.g., `123456.jpg`).
-3. **Compile Face Encodings File:**
+2. Place student portrait images (`.jpg`/`.jpeg`/`.png`) inside `legacy-attendance-app/Images/`, named by student ID (e.g., `123456.jpg`).
+3. Upload thumbnails and generate `EncodeFile.json`:
    ```bash
    python encodegenerator.py
    ```
-   *This compiles the face vectors and serializes them into `EncodeFile.p`.*
-4. **Run Real-Time Attendance GUI:**
+4. Start the real-time attendance GUI (press `q` or `Esc` to exit):
    ```bash
    python test.py
    ```
-   *A window will display showing your webcam. Looking at the camera will identify you, display your info, and automatically update your attendance count in Firebase.*
+
+### 2. PHP Webpage Portal Mode (`legacy-attendance-app/webpage/`)
+Serve `legacy-attendance-app/` via XAMPP/Apache or PHP's built-in server:
+```bash
+php -S localhost:8000 -t legacy-attendance-app
+```
+Then open:
+- **Portal Home:** `http://localhost:8000/webpage/account.html`
+- **Student Registration:** `http://localhost:8000/webpage/student_account_creation.php` (writes to Firebase via `adddata.py` and encodes `webpage/Images/` via `image_uploader.py`)
+- **Teacher Registration:** `http://localhost:8000/webpage/teacher_account_creation.php` (encodes `webpage/ImagesT/` via `image_uploader_T.py` and writes to Firebase via `adddatateacher.py`)
+- **Student Login / Attendance:** `http://localhost:8000/webpage/student_login.php` -> `attendance.php`
+- **Teacher Login / Attendance / Student Lookup:** `http://localhost:8000/webpage/teacher_login.php` -> `attendanceT.php` & `student_viewer.php`
 
 ---
 
-### Webpage Portal Mode
-
-1. **Access the Registration Portal:**
-   Open the registration forms in your browser:
-   - **Localhost Link:** `http://localhost/legacy-attendance-app/webpage/student_account_creation.php`
-   - Fill in the form fields, upload your portrait photo, and click register. This triggers `adddata.py` to write your record to Firebase and `image_uploader.py` to compile the encodings.
-
-2. **Perform Face Login:**
-   - Go to `http://localhost/legacy-attendance-app/webpage/student_login.php`.
-   - The web app runs `loginpt.py` locally which checks your webcam.
-   - Once recognized, it retrieves your data from Firebase and redirects you to the student viewer showcasing your personal information.
-
----
-
-## 📄 License
+## License
 
 This project is licensed under the [MIT License](LICENSE).

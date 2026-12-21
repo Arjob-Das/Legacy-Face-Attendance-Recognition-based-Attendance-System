@@ -1,172 +1,242 @@
 """
 Face Recognition Attendance (Teachers) — Web integration.
 
-Checks webcam feed, identifies teacher, records attendance, updates Firebase DB,
-prints attendance status on confirmation (counter > 20), and exits.
+Checks webcam feed, identifies a teacher, records attendance in Firebase DB
+subject to cooldown, prints the updated attendance count, and exits.
 """
 
 import os
-import pickle
 import sys
+from datetime import datetime
+from pathlib import Path
 
 import cv2
 import cvzone
 import face_recognition
 import numpy as np
-from datetime import datetime
 
 # Add parent directory to path to load centralized firebase_config
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from firebase_config import initialize_firebase
+SCRIPT_DIR = Path(__file__).resolve().parent
+PARENT_DIR = str(SCRIPT_DIR.parent)
+if PARENT_DIR not in sys.path:
+    sys.path.insert(0, PARENT_DIR)
 
-# ── Firebase ────────────────────────────────────────────────────────
-db_ref, bucket = initialize_firebase(include_storage=True, is_teacher=True)
+from firebase_config import (
+    IMAGE_EXTENSIONS,
+    RESOURCES_DIR,
+    initialize_firebase,
+    load_encodings,
+)
 
-at = 0
-cap = cv2.VideoCapture(0)
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+ENCODE_FILE = SCRIPT_DIR / "EncodeFileT.json"
+WINDOW_NAME = "Face Attendance"
+COOLDOWN_SECONDS = int(os.getenv("TEACHER_ATTENDANCE_COOLDOWN", "30"))
+MAX_UNRECOGNIZED_FRAMES = 40
+MAX_EMPTY_FRAMES = 100
 
-imgBackground = cv2.imread('Resources/background.png')
 
-# ── Mode images ─────────────────────────────────────────────────────
-FOLDER_MODE_PATH = 'Resources/Modes'
-modePathList = os.listdir(FOLDER_MODE_PATH)
-imgModeList = [cv2.imread(os.path.join(FOLDER_MODE_PATH, path)) for path in modePathList]
+def load_ui_assets():
+    """Load background canvas and sorted mode overlay images."""
+    bg_path = RESOURCES_DIR / "background.png"
+    background = cv2.imread(str(bg_path))
+    if background is None:
+        raise FileNotFoundError(f"Missing background asset: {bg_path}")
 
-# ── Encoding file ───────────────────────────────────────────────────
-with open('EncodeFileT.p', 'rb') as f:
-    encodeListKnownWithIds = pickle.load(f)
-encodeListKnown, teacherIds = encodeListKnownWithIds
+    modes_dir = RESOURCES_DIR / "Modes"
+    mode_paths = sorted(
+        p for p in modes_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+    )
+    mode_images = [cv2.imread(str(p)) for p in mode_paths]
+    if len(mode_images) < 4 or any(img is None for img in mode_images):
+        raise FileNotFoundError(f"Expected 4 valid mode images in: {modes_dir}")
 
-# ── State variables ─────────────────────────────────────────────────
-modeType = 0
-counter = 0
-teacher_uuid = -1
-imgTeacher = []
+    return background, mode_images
 
-# ── Main loop ───────────────────────────────────────────────────────
-while True:
-    success, img = cap.read()
-    if not success:
-        break
 
-    img = cv2.flip(img, 1)
-    imgS = cv2.resize(img, (0, 0), None, 0.25, 0.25)
-    imgS = cv2.cvtColor(imgS, cv2.COLOR_BGR2RGB)
+def fetch_teacher_image(bucket, teacher_id: str):
+    """Download and decode a teacher's thumbnail image from Firebase Storage."""
+    blob = bucket.get_blob(f"ImagesT/{teacher_id}.jpg")
+    if blob is None:
+        return None
+    array = np.frombuffer(blob.download_as_bytes(), np.uint8)
+    img = cv2.imdecode(array, cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    return cv2.resize(img, (216, 216))
 
-    faceCurFrame = face_recognition.face_locations(imgS)
-    encodeCurFrame = face_recognition.face_encodings(imgS, faceCurFrame)
 
-    imgBackground[162:162 + 480, 55:55 + 640] = img
-    imgBackground[44:44 + 633, 808:808 + 414] = imgModeList[modeType]
+def parse_timestamp(raw_timestamp) -> datetime:
+    """Parse stored attendance timestamp safely; default to datetime.min if invalid."""
+    if not raw_timestamp:
+        return datetime.min
+    try:
+        return datetime.strptime(str(raw_timestamp), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return datetime.min
 
-    if faceCurFrame:
-        for encodeFace, faceLoc in zip(encodeCurFrame, faceCurFrame):
-            matches = face_recognition.compare_faces(encodeListKnown, encodeFace)
-            faceDis = face_recognition.face_distance(encodeListKnown, encodeFace)
 
-            matchIndex = np.argmin(faceDis)
+def main() -> None:
+    encode_list_known, teacher_ids = load_encodings(ENCODE_FILE)
+    if not encode_list_known:
+        sys.exit(1)
 
-            if matches[matchIndex]:
-                y1, x2, y2, x1 = faceLoc
-                y1, x2, y2, x1 = y1 * 4, x2 * 4, y2 * 4, x1 * 4
-                bbox = 55 + x1, 162 + y1, x2 - x1, y2 - y1
-                imgBackground = cvzone.cornerRect(imgBackground, bbox, rt=0)
-                teacher_uuid = teacherIds[matchIndex]
+    img_bg_base, img_mode_list = load_ui_assets()
+    db_ref, bucket = initialize_firebase(include_storage=True, is_teacher=True)
+
+    cap = cv2.VideoCapture(0)
+    if not cap.isOpened():
+        sys.exit(1)
+
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+    attendance_count = None
+    mode_type = 0
+    counter = 0
+    teacher_uuid = None
+    teacher_info = None
+    img_teacher = None
+    unrecognized_frames = 0
+    empty_frames = 0
+
+    try:
+        while True:
+            success, img = cap.read()
+            if not success:
+                break
+
+            img = cv2.flip(img, 1)
+            if img.shape[1] != 640 or img.shape[0] != 480:
+                img = cv2.resize(img, (640, 480))
+
+            img_small = cv2.resize(img, (0, 0), None, 0.25, 0.25)
+            img_small = cv2.cvtColor(img_small, cv2.COLOR_BGR2RGB)
+
+            face_cur_frame = face_recognition.face_locations(img_small)
+            encode_cur_frame = face_recognition.face_encodings(img_small, face_cur_frame)
+
+            img_background = img_bg_base.copy()
+            img_background[162:162 + 480, 55:55 + 640] = img
+            img_background[44:44 + 633, 808:808 + 414] = img_mode_list[mode_type]
+
+            if face_cur_frame:
+                empty_frames = 0
+                for encode_face, face_loc in zip(encode_cur_frame, face_cur_frame):
+                    matches = face_recognition.compare_faces(encode_list_known, encode_face)
+                    face_dis = face_recognition.face_distance(encode_list_known, encode_face)
+                    match_index = int(np.argmin(face_dis))
+
+                    if matches[match_index]:
+                        y1, x2, y2, x1 = (coord * 4 for coord in face_loc)
+                        bbox = (55 + x1, 162 + y1, x2 - x1, y2 - y1)
+                        img_background = cvzone.cornerRect(img_background, bbox, rt=0)
+                        teacher_uuid = teacher_ids[match_index]
+
+                        if counter == 0:
+                            cvzone.putTextRect(img_background, "Loading", (275, 400))
+                            cv2.imshow(WINDOW_NAME, img_background)
+                            cv2.waitKey(1)
+                            counter = 1
+                            mode_type = 1
+                        break
 
                 if counter == 0:
-                    cvzone.putTextRect(imgBackground, "Loading", (275, 400))
-                    cv2.imshow("Face Attendance", imgBackground)
-                    cv2.waitKey(1)
-                    counter = 1
-                    modeType = 1
-
-        if counter != 0:
-            if counter == 1:
-                # Fetch teacher details from Firebase
-                teacherInfo = db_ref(f'Teachers/{teacher_uuid}').get()
-
-                # Fetch image from Storage
-                blob = bucket.get_blob(f'ImagesT/{teacher_uuid}.jpg')
-                array = np.frombuffer(blob.download_as_string(), np.uint8)
-                imgTeacher = cv2.imdecode(array, cv2.IMREAD_COLOR)
-
-                # Attendance Cooldown (30 seconds)
-                datetimeObject = datetime.strptime(
-                    teacherInfo['last_attendance_time'], "%Y-%m-%d %H:%M:%S"
-                )
-                secondsElapsed = (datetime.now() - datetimeObject).total_seconds()
-
-                if secondsElapsed > 30:
-                    ref = db_ref(f'Teachers/{teacher_uuid}')
-                    teacherInfo['total_attendance'] += 1
-                    at = teacherInfo['total_attendance']
-                    ref.child('total_attendance').set(teacherInfo['total_attendance'])
-                    ref.child('last_attendance_time').set(
-                        datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    )
+                    unrecognized_frames += 1
+                    if unrecognized_frames >= MAX_UNRECOGNIZED_FRAMES:
+                        break
                 else:
-                    at = teacherInfo['total_attendance']
-                    modeType = 3
-                    imgBackground[44:44 + 633, 808:808 + 414] = imgModeList[modeType]
+                    if counter == 1:
+                        teacher_info = db_ref(f"Teachers/{teacher_uuid}").get()
+                        if not isinstance(teacher_info, dict):
+                            break
 
-            if modeType != 3:
-                if 10 < counter < 20:
-                    modeType = 2
+                        img_teacher = fetch_teacher_image(bucket, teacher_uuid)
+                        last_time = parse_timestamp(teacher_info.get("last_attendance_time"))
+                        seconds_elapsed = (datetime.now() - last_time).total_seconds()
 
-                imgBackground[44:44 + 633, 808:808 + 414] = imgModeList[modeType]
+                        if seconds_elapsed > COOLDOWN_SECONDS:
+                            ref = db_ref(f"Teachers/{teacher_uuid}")
+                            new_total = int(teacher_info.get("total_attendance", 0)) + 1
+                            teacher_info["total_attendance"] = new_total
+                            attendance_count = new_total
+                            ref.child("total_attendance").set(new_total)
+                            ref.child("last_attendance_time").set(
+                                datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            )
+                        else:
+                            attendance_count = int(teacher_info.get("total_attendance", 0))
+                            mode_type = 3
+                            img_background[44:44 + 633, 808:808 + 414] = img_mode_list[mode_type]
 
-                if counter <= 10:
-                    cv2.putText(imgBackground, str(teacherInfo.get('total_attendance')),
-                                (861, 125), cv2.FONT_HERSHEY_COMPLEX, 1,
-                                (255, 255, 255), 1)
-                    cv2.putText(imgBackground, str(teacherInfo.get('department')),
-                                (1006, 550), cv2.FONT_HERSHEY_COMPLEX, 0.5,
-                                (255, 255, 255), 1)
-                    cv2.putText(imgBackground, str(teacher_uuid),
-                                (1006, 493), cv2.FONT_HERSHEY_COMPLEX, 0.5,
-                                (255, 255, 255), 1)
-                    cv2.putText(imgBackground, str(teacherInfo.get('assigned_class')),
-                                (910, 625), cv2.FONT_HERSHEY_COMPLEX, 0.6,
-                                (100, 100, 100), 1)
-                    cv2.putText(imgBackground, str(teacherInfo.get('year')),
-                                (1025, 625), cv2.FONT_HERSHEY_COMPLEX, 0.6,
-                                (100, 100, 100), 1)
-                    cv2.putText(imgBackground, str(teacherInfo.get('starting_year')),
-                                (1125, 625), cv2.FONT_HERSHEY_COMPLEX, 0.6,
-                                (100, 100, 100), 1)
+                    if mode_type != 3:
+                        if 10 < counter < 20:
+                            mode_type = 2
 
-                    (w, _), _ = cv2.getTextSize(
-                        teacherInfo.get('name', ''), cv2.FONT_HERSHEY_COMPLEX, 1, 1
-                    )
-                    offset = (414 - w) // 2
-                    cv2.putText(imgBackground, str(teacherInfo.get('name')),
-                                (808 + offset, 445), cv2.FONT_HERSHEY_COMPLEX, 1,
-                                (50, 50, 50), 1)
+                        img_background[44:44 + 633, 808:808 + 414] = img_mode_list[mode_type]
 
-                    imgBackground[175:175 + 216, 909:909 + 216] = imgTeacher
+                        if counter <= 10 and teacher_info is not None:
+                            cv2.putText(
+                                img_background, str(teacher_info.get("total_attendance", "")),
+                                (861, 125), cv2.FONT_HERSHEY_COMPLEX, 1, (255, 255, 255), 1,
+                            )
+                            cv2.putText(
+                                img_background, str(teacher_info.get("department", "")),
+                                (1006, 550), cv2.FONT_HERSHEY_COMPLEX, 0.5, (255, 255, 255), 1,
+                            )
+                            cv2.putText(
+                                img_background, str(teacher_uuid),
+                                (1006, 493), cv2.FONT_HERSHEY_COMPLEX, 0.5, (255, 255, 255), 1,
+                            )
+                            cv2.putText(
+                                img_background, str(teacher_info.get("assigned_class", "")),
+                                (910, 625), cv2.FONT_HERSHEY_COMPLEX, 0.6, (100, 100, 100), 1,
+                            )
+                            cv2.putText(
+                                img_background, str(teacher_info.get("year", "")),
+                                (1025, 625), cv2.FONT_HERSHEY_COMPLEX, 0.6, (100, 100, 100), 1,
+                            )
+                            cv2.putText(
+                                img_background, str(teacher_info.get("starting_year", "")),
+                                (1125, 625), cv2.FONT_HERSHEY_COMPLEX, 0.6, (100, 100, 100), 1,
+                            )
 
-                if counter >= 22:
-                    counter = 0
-                    modeType = 0
-                    teacherInfo = []
-                    imgTeacher = []
-                    imgBackground[44:44 + 633, 808:808 + 414] = imgModeList[modeType]
+                            name_text = str(teacher_info.get("name", ""))
+                            (w, _), _ = cv2.getTextSize(name_text, cv2.FONT_HERSHEY_COMPLEX, 1, 1)
+                            offset = (414 - w) // 2
+                            cv2.putText(
+                                img_background, name_text,
+                                (808 + offset, 445), cv2.FONT_HERSHEY_COMPLEX, 1, (50, 50, 50), 1,
+                            )
 
-        counter += 1
-        if counter > 20:
-            print(at)
-            break
+                            if img_teacher is not None:
+                                img_background[175:175 + 216, 909:909 + 216] = img_teacher
+
+                    counter += 1
+                    if counter > 20:
+                        break
+            else:
+                mode_type = 0
+                counter = 0
+                empty_frames += 1
+                if empty_frames >= MAX_EMPTY_FRAMES:
+                    break
+
+            cv2.imshow(WINDOW_NAME, img_background)
+            key = cv2.waitKey(33) & 0xFF
+            if key in (ord("q"), 27):
+                break
+            if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+    if attendance_count is not None:
+        print(attendance_count)
     else:
-        modeType = 0
-        counter = 0
+        sys.exit(1)
 
-    cv2.imshow("Face Attendance", imgBackground)
-    cv2.waitKey(33)
-    if cv2.getWindowProperty('Face Attendance', 0) == -1:
-        print(at)
-        break
 
-cap.release()
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()

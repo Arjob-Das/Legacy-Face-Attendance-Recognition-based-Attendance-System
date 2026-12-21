@@ -1,72 +1,79 @@
 """
 Image Uploader & Encoder (Students).
 
-Reads images from Images/, resizes them to 216x216, uploads to Firebase Storage,
-generates face encodings, and saves to EncodeFile.p.
+Reads images from webpage/Images/, generates 128-d face encodings, resizes
+images to 216x216, uploads them to Firebase Storage, and saves aligned
+encodings safely as JSON in webpage/EncodeFile.json.
 """
 
-import os
-import pickle
 import sys
+from pathlib import Path
 
 import cv2
 import face_recognition
 
 # Add parent directory to path to load centralized firebase_config
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from firebase_config import initialize_firebase
+SCRIPT_DIR = Path(__file__).resolve().parent
+PARENT_DIR = str(SCRIPT_DIR.parent)
+if PARENT_DIR not in sys.path:
+    sys.path.insert(0, PARENT_DIR)
 
-# ── Firebase ────────────────────────────────────────────────────────
-_, bucket = initialize_firebase(include_storage=True, is_teacher=False)
+from firebase_config import (
+    IMAGE_EXTENSIONS,
+    initialize_firebase,
+    save_encodings,
+    validate_entity_id,
+)
 
-# ── Import student images ──────────────────────────────────────────
-FOLDER_PATH = 'Images'
-if not os.path.exists(FOLDER_PATH):
-    os.makedirs(FOLDER_PATH, exist_ok=True)
-
-pathList = os.listdir(FOLDER_PATH)
-print(pathList)
-
-imgList = []
-studentIds = []
-
-for path in pathList:
-    full_path = os.path.join(FOLDER_PATH, path)
-    img = cv2.imread(full_path)
-    if img is None:
-        continue
-
-    # Resize to exactly 216x216
-    img_resized = cv2.resize(img, (216, 216))
-    cv2.imwrite(full_path, img_resized)
-
-    imgList.append(img_resized)
-    studentIds.append(os.path.splitext(path)[0])
-
-    # Upload to Storage
-    blob = bucket.blob(f'{FOLDER_PATH}/{path}')
-    blob.upload_from_filename(full_path)
-
-print(studentIds)
+IMAGES_DIR = SCRIPT_DIR / "Images"
+ENCODE_FILE = SCRIPT_DIR / "EncodeFile.json"
 
 
-# ── Encoding ────────────────────────────────────────────────────────
-def find_encodings(images_list):
-    """Generate face encodings for a list of images."""
+def main() -> None:
+    IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    image_paths = sorted(
+        p for p in IMAGES_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+    )
+
+    _, bucket = initialize_firebase(include_storage=True, is_teacher=False)
+
     encode_list = []
-    for img in images_list:
+    student_ids = []
+
+    print("Encoding Started ...")
+    for img_path in image_paths:
+        try:
+            student_id = validate_entity_id(img_path.stem, label="Student ID")
+        except ValueError as exc:
+            print(f"Skipping '{img_path.name}': {exc}")
+            continue
+
+        img = cv2.imread(str(img_path))
+        if img is None:
+            print(f"Skipping unreadable image '{img_path.name}'.")
+            continue
+
+        # Extract face encoding before downscaling for better accuracy
         img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         encodings = face_recognition.face_encodings(img_rgb)
-        if encodings:
-            encode_list.append(encodings[0])
-    return encode_list
+        if not encodings:
+            print(f"Warning: No face detected in '{img_path.name}'; skipping.")
+            continue
+
+        # Resize to 216x216 for GUI overlay and upload to Firebase Storage
+        img_resized = cv2.resize(img, (216, 216))
+        cv2.imwrite(str(img_path), img_resized)
+
+        blob = bucket.blob(f"Images/{student_id}.jpg")
+        blob.upload_from_filename(str(img_path))
+
+        encode_list.append(encodings[0])
+        student_ids.append(student_id)
+
+    save_encodings(ENCODE_FILE, encode_list, student_ids)
+    print(f"Encoding Complete: saved {len(student_ids)} encoding(s) to '{ENCODE_FILE.name}'.")
 
 
-print("Encoding Started ...")
-encodeListKnown = find_encodings(imgList)
-encodeListKnownWithIds = [encodeListKnown, studentIds]
-print("Encoding Complete")
-
-with open("EncodeFile.p", 'wb') as f:
-    pickle.dump(encodeListKnownWithIds, f)
-print("File Saved")
+if __name__ == "__main__":
+    main()

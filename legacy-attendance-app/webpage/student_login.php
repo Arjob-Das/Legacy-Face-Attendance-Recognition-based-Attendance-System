@@ -1,45 +1,45 @@
 <?php
-$command_exec = escapeshellcmd('python loginpt.py');
+$python_bin = getenv('PYTHON_BIN') ?: (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3');
+$command_exec = escapeshellarg($python_bin) . ' ' . escapeshellarg(__DIR__ . '/loginpt.py');
 $str_output = shell_exec($command_exec);
-#echo $str_output;
-$data = json_decode($str_output, true);
+$data = is_string($str_output) ? json_decode($str_output, true) : null;
 
-if (!$data || isset($data['error'])) {
+if (!is_array($data) || isset($data['error']) || empty($data['id'])) {
     echo "<center>";
     echo "<link rel='stylesheet' href='style.css'>";
-    exit("<h1>Unable to Verify Login</h1>");
+    exit("<h1>Unable to Verify Login</h1></center>");
 }
 
-$id = $data['id'];
-$name = $data['name'];
-$total = $data['total_attendance'];
-$standing = $data['standing'];
-$major = $data['major'];
-$year = $data['year'];
-$starting_yr = $data['starting_year'];
-$lst_at_time = $data['last_attendance_time'];
+$id = (string) $data['id'];
+$name = (string) ($data['name'] ?? '');
+$total = (string) ($data['total_attendance'] ?? '');
+$standing = (string) ($data['standing'] ?? '');
+$major = (string) ($data['major'] ?? '');
+$year = (string) ($data['year'] ?? '');
+$starting_yr = (string) ($data['starting_year'] ?? '');
+$lst_at_time = (string) ($data['last_attendance_time'] ?? '');
 
 echo "<link rel='stylesheet' href='style3.css'>";
 echo "<center>";
 echo "<h1> Student Information </h1>";
 
-echo "<img src='Images/$id.jpg' alt='Student Image'>";
+echo "<img src='Images/" . htmlspecialchars(rawurlencode($id), ENT_QUOTES, 'UTF-8') . ".jpg' alt='Student Image'>";
 echo "<br>";
-echo "ID : ", $id;
+echo "ID : " . htmlspecialchars($id, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Name : ", $name;
+echo "Name : " . htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Total Attendance : ", $total;
+echo "Total Attendance : " . htmlspecialchars($total, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Major : ", $major;
+echo "Major : " . htmlspecialchars($major, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Standing : ", $standing;
+echo "Standing : " . htmlspecialchars($standing, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Year : ", $year;
+echo "Year : " . htmlspecialchars($year, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Starting Year : ", $starting_yr;
+echo "Starting Year : " . htmlspecialchars($starting_yr, ENT_QUOTES, 'UTF-8');
 echo "<br>";
-echo "Last Attendance Time : ", $lst_at_time;
+echo "Last Attendance Time : " . htmlspecialchars($lst_at_time, ENT_QUOTES, 'UTF-8');
 echo "<br> <br> <br>";
 echo "<a href='attendance.php' class='my-btn' rel='noopener noreferrer'>Give Attendance</a>";
 echo "</center>";

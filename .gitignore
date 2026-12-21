@@ -13,14 +13,10 @@ venv/
 .venv/
 env/
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# Firebase / Secrets
+# Environment variables & Firebase secrets
+.env
+.env.*
+!.env.example
 serviceAccountKey.json
 serviceAccountKey2.json
 *.pem
@@ -28,6 +24,26 @@ serviceAccountKey2.json
 # Encoded face data (generated at runtime)
 EncodeFile.p
 EncodeFileT.p
+EncodeFile.json
+EncodeFileT.json
+
+# Runtime uploaded/captured user images
+legacy-attendance-app/Images/
+legacy-attendance-app/webpage/Images/
+legacy-attendance-app/webpage/ImagesT/
+
+# Unrequired local binaries & temp dumps
+node.exe
+*.log
+*.tmp
+*.bak
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 
 # OS files
 .DS_Store
