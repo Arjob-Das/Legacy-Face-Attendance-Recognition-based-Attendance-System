@@ -1,14 +1,16 @@
 <?php
 $python_bin = getenv('PYTHON_BIN') ?: (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3');
 $command_exec = escapeshellarg($python_bin) . ' ' . escapeshellarg(__DIR__ . '/stud_face.py');
-$str_output = shell_exec($command_exec);
-$trimmed = is_string($str_output) ? trim($str_output) : '';
+$output = [];
+$exit_code = 0;
+exec($command_exec, $output, $exit_code);
+$trimmed = trim(implode("\n", $output));
 
 echo "<link rel='stylesheet' href='style3.css'>";
 echo "<center>";
 echo "<h1> Attendance </h1>";
 
-if ($trimmed === '') {
+if ($exit_code !== 0 || $trimmed === '') {
     echo "<p>Unable to verify face for attendance.</p>";
 } else {
     echo "<script>alert('Attendance Updated Successfully')</script>";

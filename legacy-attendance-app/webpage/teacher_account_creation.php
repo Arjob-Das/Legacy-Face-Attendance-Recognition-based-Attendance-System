@@ -108,7 +108,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $python_bin = getenv('PYTHON_BIN') ?: (PHP_OS_FAMILY === 'Windows' ? 'python' : 'python3');
 
     $command_exec = escapeshellarg($python_bin) . " " . escapeshellarg(__DIR__ . "/image_uploader_T.py");
-    shell_exec($command_exec);
+    $upload_output = [];
+    $upload_exit = 0;
+    exec($command_exec, $upload_output, $upload_exit);
+    if ($upload_exit !== 0) {
+        exit('<script>alert("Failed to encode and upload teacher image. Check server logs.")</script>');
+    }
 
     $command_exec = escapeshellarg($python_bin) . " " .
                     escapeshellarg(__DIR__ . "/adddatateacher.py") . " " .
@@ -120,6 +125,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     escapeshellarg($assigned_class) . " " .
                     escapeshellarg((string) $tad) . " " .
                     escapeshellarg($dept);
-    shell_exec($command_exec);
+    $add_output = [];
+    $add_exit = 0;
+    exec($command_exec, $add_output, $add_exit);
+    if ($add_exit !== 0) {
+        exit('<script>alert("Image uploaded, but failed to save teacher record. Check server logs.")</script>');
+    }
 }
 ?>

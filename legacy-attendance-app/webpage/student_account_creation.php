@@ -117,9 +117,19 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     escapeshellarg($standing) . " " .
                     escapeshellarg((string) $tad) . " " .
                     escapeshellarg($major);
-    shell_exec($command_exec);
+    $add_output = [];
+    $add_exit = 0;
+    exec($command_exec, $add_output, $add_exit);
+    if ($add_exit !== 0) {
+        exit('<script>alert("Failed to save student record. Check server logs.")</script>');
+    }
 
     $command_exec = escapeshellarg($python_bin) . " " . escapeshellarg(__DIR__ . "/image_uploader.py");
-    shell_exec($command_exec);
+    $upload_output = [];
+    $upload_exit = 0;
+    exec($command_exec, $upload_output, $upload_exit);
+    if ($upload_exit !== 0) {
+        exit('<script>alert("Student record saved, but face encoding upload failed. Check server logs.")</script>');
+    }
 }
 ?>

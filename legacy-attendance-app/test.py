@@ -144,27 +144,30 @@ def main() -> None:
                             print(f"Warning: Student record '{student_id}' not found in Firebase.")
                             counter = 0
                             mode_type = 0
-                            continue
-
-                        print(student_info)
-                        img_student = fetch_student_image(bucket, student_id)
-
-                        last_time = parse_timestamp(student_info.get("last_attendance_time"))
-                        seconds_elapsed = (datetime.now() - last_time).total_seconds()
-                        print(seconds_elapsed)
-
-                        if seconds_elapsed > COOLDOWN_SECONDS:
-                            ref = db_ref(f"Students/{student_id}")
-                            new_total = int(student_info.get("total_attendance", 0)) + 1
-                            student_info["total_attendance"] = new_total
-                            ref.child("total_attendance").set(new_total)
-                            ref.child("last_attendance_time").set(
-                                datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            )
+                            student_info = None
+                            img_student = None
                         else:
-                            mode_type = 3
+                            print(student_info)
+                            img_student = fetch_student_image(bucket, student_id)
 
-                    if mode_type == 3:
+                            last_time = parse_timestamp(student_info.get("last_attendance_time"))
+                            seconds_elapsed = (datetime.now() - last_time).total_seconds()
+                            print(seconds_elapsed)
+
+                            if seconds_elapsed > COOLDOWN_SECONDS:
+                                ref = db_ref(f"Students/{student_id}")
+                                new_total = int(student_info.get("total_attendance", 0)) + 1
+                                student_info["total_attendance"] = new_total
+                                ref.child("total_attendance").set(new_total)
+                                ref.child("last_attendance_time").set(
+                                    datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                )
+                            else:
+                                mode_type = 3
+
+                    if counter == 0:
+                        pass
+                    elif mode_type == 3:
                         img_background[44:44 + 633, 808:808 + 414] = img_mode_list[mode_type]
                         counter += 1
                         if counter >= 20:
